@@ -163,9 +163,27 @@ export const remove = (table, id) => send('DELETE', `rest/v1/${table}`, { query:
 export const removeWhere = (table, query) => send('DELETE', `rest/v1/${table}`, { query })
 export const rpc = (fn, params) => send('POST', `rest/v1/rpc/${fn}`, { body: params })
 
+/** The request belongs to the account that started it, even if a refresh replaced its session. */
+export async function createBooking(request, account) {
+  const requestRole = role
+  const token = await accessToken()
+  if (requestRole !== role || session(requestRole)?.user.id !== account)
+    throw new Failure(409, 'booking_account_changed', 'La sessione è cambiata. Usa l’account con cui hai iniziato la prenotazione.')
+  const body = {
+    p_request_id: request.id, p_shop_id: request.shop_id, p_staff_id: request.staff_id,
+    p_service_name: request.service_name, p_customer_name: request.customer_name,
+    p_starts_at: request.starts_at, p_ends_at: request.ends_at,
+  }
+  const saved = (await send('POST', 'rest/v1/rpc/book_appointment', {
+    body, authorized: false, headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000),
+  }))?.[0]
+  if (saved?.id !== request.id) throw new Failure(0, 'booking_unknown', 'La conferma della prenotazione non è arrivata.')
+  return saved
+}
+
 // MARK: HTTP
 
-async function send(method, path, { query = [], body, headers = {}, authorized = true } = {}) {
+async function send(method, path, { query = [], body, headers = {}, authorized = true, signal } = {}) {
   const url = new URL(path, BASE + '/')
   // URLSearchParams encodes "+" as %2B, which PostgREST would otherwise read as a space (e.g. in "+01:00").
   query.forEach(([k, v]) => url.searchParams.append(k, v))
@@ -173,7 +191,7 @@ async function send(method, path, { query = [], body, headers = {}, authorized =
   if (authorized) all.Authorization = `Bearer ${await accessToken()}`
   let response
   try {
-    response = await fetch(url, { method, headers: all, body: body === undefined ? undefined : JSON.stringify(body) })
+    response = await fetch(url, { method, headers: all, signal, body: body === undefined ? undefined : JSON.stringify(body) })
   } catch {
     throw new Failure(0, 'offline', 'Nessuna connessione a Internet.')
   }

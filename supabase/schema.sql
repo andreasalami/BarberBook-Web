@@ -3,7 +3,8 @@
 -- Then run, in order, the migrations named YYYYMMDDHHMMSS_*.sql in supabase/migrations (the live project has them):
 -- 20261118120000 per-shop time zone, server-side free slots, push queue; 20261119120000 the 30-minute grid;
 -- 20261120120000 one role per account, booking limits, blocked customers, Web Push and the daily summary;
--- 20261130120000 authenticated Web Push worker and per-device deliveries.
+-- 20261130120000 authenticated Web Push worker and per-device deliveries;
+-- 20261130123000 atomic booking limits and idempotent booking requests.
 -- Verify with supabase/tests/run-local.sh, which applies the same sequence.
 
 create schema if not exists extensions;
