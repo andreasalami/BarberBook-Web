@@ -197,16 +197,39 @@ const signInWithGoogle = () => demo
   ? showAlert('Demo', "Nella demo l'accesso con Google non è disponibile. Apri il sito senza ?demo per usarlo davvero.")
   : run(() => api.startGoogle())
 
-/** Owner: this browser stops receiving the shop's notifications, then forgets the session. */
-async function signOut() { if (!demo) await disablePush(true); api.signOut(); load() }
+async function signOut() {
+  if (!demo) {
+    const account = api.user()?.id
+    await disablePush(true)
+    if (!await api.signOut(account))
+      showAlert('Sessione', 'Hai effettuato l’uscita da questa scheda. La revoca sul server non è stata confermata.')
+  }
+  load()
+}
 
-/** Deletes the account of the current role. Customer: the account, its bookings and this browser's list of shops;
- *  never a shop or other people's bookings. Owner: also the shop (asked explicitly, see api.deleteAccount). */
-async function deleteAccount(isOwner) {
-  if (isOwner && !demo) await disablePush(true)
-  const account = api.user()?.id
-  if (!demo && !(await run(() => api.deleteAccount(isOwner)))) return false
-  if (!demo && account) bookingRequestStorage(account).set(null)
+async function deleteAccount(isOwner, withShop, account) {
+  if (!demo) {
+    if (account !== api.user()?.id) {
+      showAlert('Attenzione', 'La sessione è cambiata. Conferma di nuovo dall’account corretto.')
+      return false
+    }
+    try {
+      if (account) await api.deleteAccount(withShop, account)
+      else if (isOwner) throw new api.Failure(412, 'PT412', 'Accedi di nuovo e conferma l’eliminazione.')
+    } catch (e) {
+      if (isOwner && ['PT401', 'PT412', api.SESSION_EXPIRED].includes(e?.code)) {
+        setOwnerSignInRequired(true)
+        render()
+      }
+      handle(e)
+      return false
+    }
+    if (account) bookingRequestStorage(account).set(null)
+    if (isOwner) {
+      const subscription = await pushSubscription().catch(() => null)
+      await subscription?.unsubscribe().catch(() => {})
+    }
+  }
   if (!isOwner) { SHOP_CODE.set(null); NAME.set(null); SHOPS.set(null) }
   leaveShop()
   return true
@@ -364,6 +387,7 @@ function message(e) {
     case api.SESSION_EXPIRED: case 'offline': return e.message
     case '23505': return 'Esiste già. Aggiorna e riprova.'
     case '42501': return 'Operazione non permessa con questo account.'
+    case 'PT401': case 'PT412': case 'apple_sign_in_required': return e.message
     case 'validation_failed':
       if (e.message.includes('provider is not enabled')) return 'Accesso con Google non ancora attivo su Supabase (Authentication → Sign In / Providers → Google).'
       break
@@ -477,10 +501,8 @@ function view() {
     if (!S.shop) return setupView()
     return tabs('owner', [['agenda', 'Agenda', 'calendar', agendaView], ['settings', 'Negozio', 'store', settingsView]])
   }
-  if (S.role === 'customer') {
-    if (!S.shop) return shopPickerView()
-    return tabs('customer', [['book', 'Prenota', 'scissors', bookView], ['mine', 'Le mie', 'list', mineView]])
-  }
+  if (S.role === 'customer')
+    return tabs('customer', [['book', 'Prenota', 'scissors', S.shop ? bookView : shopPickerView], ['mine', 'Le mie', 'list', mineView]])
   return roleChoiceView()
 }
 
@@ -494,12 +516,12 @@ function tabs(role, items) {
 
 /** Loads what the visible tab shows (SwiftUI's .task on each tab). */
 function enterTab() {
-  if (S.phase !== 'ready' || !S.shop) return
+  if (S.phase !== 'ready') return
   const tab = S.tab[S.role]
   if (S.role === 'customer' && tab === 'mine') reloadMine()
-  if (S.role === 'customer' && tab === 'book') { S.form ??= newForm(false); loadSlots(S.form, render) }
+  if (S.role === 'customer' && tab === 'book' && S.shop) { S.form ??= newForm(false); loadSlots(S.form, render) }
   if (agendaVisible()) reloadAgenda()
-  if (S.role === 'owner' && S.signedIn && !S.ownerSignInRequired) // blocked list for the agenda's detail, push state for settings
+  if (S.role === 'owner' && S.signedIn && !S.ownerSignInRequired && S.shop) // blocked list for the agenda's detail, push state for settings
     Promise.all([loadBlocked(true), refreshPushState()]).then(render)
 }
 
@@ -602,20 +624,22 @@ function setupView() {
  *  Customers have no sign-in: they are anonymous. Owners have no "Cambia negozio": an account owns exactly one shop. */
 function accountItems() {
   const swap = { label: switchRoleLabel(), glyph: 'swap', run: switchRole }
-  if (S.role !== 'owner') return S.shop ? [{ label: 'Cambia negozio', glyph: 'store', run: leaveShop }, swap,
-    { label: 'Elimina i miei dati', glyph: 'trash', danger: true, run: () => removeAccount(false) }] : [swap]
+  if (S.role !== 'owner') return [
+    ...(S.shop ? [{ label: 'Cambia negozio', glyph: 'store', run: leaveShop }] : []), swap,
+    { label: 'Elimina i miei dati', glyph: 'trash', danger: true, run: () => removeAccount(false) }]
   if (!S.signedIn || S.ownerSignInRequired) return [swap] // owner sign-in
   return [swap, { label: "Esci dall'account", glyph: 'logout', run: signOut },
     { label: S.shop ? 'Elimina account e negozio' : 'Elimina account', glyph: 'trash', danger: true, run: () => removeAccount(true) }]
 }
 
 async function removeAccount(isOwner) {
-  const ownsShop = isOwner && S.shop // an owner still on "Nuovo negozio" has an account but no shop yet
+  const ownsShop = isOwner && !!S.shop
+  const account = api.user()?.id
   if (await confirmBox(ownsShop ? 'Eliminare account e negozio?' : isOwner ? "Eliminare l'account?" : 'Eliminare i tuoi dati?',
     ownsShop ? 'Vengono cancellati il negozio, operatori, servizi e tutte le prenotazioni dei clienti. Non si può annullare.'
       : isOwner ? 'Il tuo account viene cancellato. Non si può annullare.'
       : 'Vengono cancellate le tue prenotazioni e i negozi salvati in questo browser. I negozi e le prenotazioni degli altri non vengono toccati. Non si può annullare.',
-    ownsShop ? 'Elimina tutto' : 'Elimina') && await deleteAccount(isOwner)) setRole('')
+    ownsShop ? 'Elimina tutto' : 'Elimina') && await deleteAccount(isOwner, ownsShop, account)) setRole('')
 }
 
 /** Theme choice inside the menu: applies at once and keeps the menu open. */
@@ -971,7 +995,10 @@ async function enablePush() {
 async function disablePush(quiet = false) {
   const subscription = await pushSubscription().catch(() => null)
   if (!subscription) return
-  const work = async () => { await api.rpc('unregister_device', { p_token: JSON.stringify(subscription) }); await subscription.unsubscribe() }
+  const work = async () => {
+    try { await api.rpc('unregister_device', { p_token: JSON.stringify(subscription) }) }
+    finally { await subscription.unsubscribe() }
+  }
   if (quiet) { try { await work() } catch {} } else await run(work)
   await refreshPushState()
   render()

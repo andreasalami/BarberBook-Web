@@ -10,31 +10,45 @@ export class Failure extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code }
 }
 
-// The sessions (tokens and user id only, no personal data) in this browser's localStorage, one per role: the customer
-// is an anonymous account, the owner a Google account, and one never acts as the other. Read on every call, so two
-// open tabs share one session instead of each refreshing its own.
+// Customers keep their anonymous account across browser restarts. Owner credentials
+// are scoped to the current tab, which also handles the OAuth redirect.
 const PKCE = 'barberbook.pkce'
 const storage = {
-  get(key, area = localStorage) { try { return JSON.parse(area.getItem(key)) } catch { return null } },
-  set(key, value, area = localStorage) { try { value == null ? area.removeItem(key) : area.setItem(key, JSON.stringify(value)) } catch {} },
+  get(key, area = 'localStorage') { try { return JSON.parse(globalThis[area].getItem(key)) } catch { return null } },
+  set(key, value, area = 'localStorage') {
+    try {
+      value == null ? globalThis[area].removeItem(key) : globalThis[area].setItem(key, JSON.stringify(value))
+      return true
+    } catch { return false }
+  },
 }
 const sessionKey = role => `barberbook.session.${role}`
-// Until 2026-11-20 one session served both roles: it goes to the role of its account.
+const sessionArea = role => role === 'owner' ? 'sessionStorage' : 'localStorage'
+const fallback = new Map()
+const revision = { customer: 0, owner: 0 }
+let role = 'customer'
+
+export function useRole(r) { role = r === 'owner' ? 'owner' : 'customer' }
+const session = (r = role) => fallback.has(r) ? fallback.get(r) : storage.get(sessionKey(r), sessionArea(r))
+
 const legacy = storage.get('barberbook.session')
 if (legacy) {
-  storage.set(sessionKey(legacy.user?.is_anonymous === false ? 'owner' : 'customer'), legacy)
-  storage.set('barberbook.session', null)
+  const target = legacy.user?.is_anonymous === false ? 'owner' : 'customer'
+  if (session(target) || storage.set(sessionKey(target), legacy, sessionArea(target))) storage.set('barberbook.session', null)
+}
+const persistentOwner = storage.get(sessionKey('owner'))
+if (persistentOwner) {
+  if (!session('owner')) storage.set(sessionKey('owner'), persistentOwner, sessionArea('owner'))
+  storage.set(sessionKey('owner'), null)
 }
 
-let role = 'customer'
-/** 'customer' or 'owner': which session the next calls use. */
-export function useRole(r) { role = r === 'owner' ? 'owner' : 'customer' }
-
-const session = (r = role) => storage.get(sessionKey(r))
-function save(data, r = role) {
-  storage.set(sessionKey(r), data && { access_token: data.access_token, refresh_token: data.refresh_token,
-    expires_at: data.expires_at, user: { id: data.user.id, is_anonymous: data.user.is_anonymous } })
-  return session(r)
+function save(data, target, replaces = false) {
+  const value = data && { access_token: data.access_token, refresh_token: data.refresh_token,
+    expires_at: data.expires_at, user: { id: data.user.id, is_anonymous: data.user.is_anonymous } }
+  if (storage.set(sessionKey(target), value, sessionArea(target))) fallback.delete(target)
+  else fallback.set(target, value)
+  if (replaces) revision[target]++
+  return value
 }
 
 export const user = () => session()?.user ?? null
@@ -57,7 +71,8 @@ export async function startGoogle() {
   const url = new URL('auth/v1/authorize', BASE + '/')
   for (const [k, v] of [['provider', 'google'], ['redirect_to', callback()], ['code_challenge', challenge], ['code_challenge_method', 's256']])
     url.searchParams.append(k, v)
-  storage.set(PKCE, { verifier }, sessionStorage)
+  if (!storage.set(PKCE, { verifier }, 'sessionStorage'))
+    throw new Failure(400, 'session_storage', 'Consenti l’archiviazione nella scheda per accedere con Google.')
   location.assign(url.href)
 }
 
@@ -66,10 +81,10 @@ export async function startGoogle() {
  * Success: ?code=…  Failure: ?error_code=… or #error_code=…
  */
 export async function finishGoogle() {
-  const pending = storage.get(PKCE, sessionStorage)
+  const pending = storage.get(PKCE, 'sessionStorage')
   const params = new URLSearchParams(location.search + '&' + location.hash.slice(1))
   if (!pending || !(params.has('code') || params.has('error_code') || params.has('error'))) return false
-  storage.set(PKCE, null, sessionStorage)
+  storage.set(PKCE, null, 'sessionStorage')
   history.replaceState(null, '', location.pathname)
   const code = params.get('code')
   if (!code) {
@@ -77,51 +92,103 @@ export async function finishGoogle() {
     if (error === 'access_denied') return false // closed or cancelled on Google's page
     throw new Failure(400, error, params.get('error_description') ?? 'Accesso non riuscito.')
   }
-  save(await send('POST', 'auth/v1/token', { query: [['grant_type', 'pkce']],
-    body: { auth_code: code, code_verifier: pending.verifier }, authorized: false }), 'owner')
+  const fresh = await send('POST', 'auth/v1/token', { query: [['grant_type', 'pkce']],
+    body: { auth_code: code, code_verifier: pending.verifier }, authorized: false })
+  if (fresh?.user?.is_anonymous !== false) throw changedSession()
+  const previous = session('owner')
+  save(fresh, 'owner', true)
+  if (previous?.access_token && previous.access_token !== fresh.access_token)
+    revokeSession(previous.access_token).catch(() => {})
   return true
 }
 
-/** Local only: the refresh token is forgotten and expires on the server by itself. */
-export function signOut() { save(null) }
+const invalidRefreshCodes = new Set([
+  'refresh_token_not_found', 'refresh_token_already_used', 'session_not_found', 'session_expired', 'user_not_found',
+])
+const changedSession = () => new Failure(409, 'session_changed', 'La sessione è cambiata. Riprova dall’account corretto.')
+const expiredSession = () => new Failure(401, SESSION_EXPIRED, 'Sessione scaduta. Riapri la schermata o accedi di nuovo.')
 
-/**
- * Deletes the account of the current role and, through `on delete cascade`, what it owns (delete_me in the
- * 20261120120000 migration). Customer: the account and its bookings. Owner: also the shop (`withShop`); the server
- * refuses to delete an account with a shop without it.
- */
-export async function deleteAccount(withShop = false) {
-  await send('POST', 'rest/v1/rpc/delete_me', { body: { p_with_shop: withShop } })
-  save(null)
+function revokeSession(token) {
+  return send('POST', 'auth/v1/logout', { query: [['scope', 'local']], authorized: false,
+    headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) })
 }
 
-// MARK: Token
-
-const renewing = {}
-
-/** A valid access token. Customers get an anonymous session when there is none; owners must sign in with Google. */
-async function accessToken() {
-  const r = role, current = session(r)
-  if (current && current.expires_at > Date.now() / 1000 + 60) return current.access_token
-  renewing[r] ??= renew(r).finally(() => { delete renewing[r] })
-  return (await renewing[r]).access_token
-}
-
-async function renew(r) {
-  const old = session(r)
-  if (old) {
-    try {
-      return save(await send('POST', 'auth/v1/token', { query: [['grant_type', 'refresh_token']],
-        body: { refresh_token: old.refresh_token }, authorized: false }), r)
-    } catch (e) {
-      if (!(e instanceof Failure && e.status >= 400 && e.status < 500)) throw e
-      save(null, r) // revoked, or the account was deleted (e.g. idle anonymous cleanup)
-    }
+export async function signOut(account) {
+  const target = 'owner', version = revision[target]
+  if (!account || session(target)?.user.id !== account) return true
+  let revoked = true
+  try {
+    const token = await accessToken(target)
+    if (revision[target] !== version || session(target)?.user.id !== account) return false
+    await revokeSession(token)
+  } catch (e) {
+    if (e?.code === SESSION_EXPIRED) return true
+    revoked = false
   }
-  if (r === 'owner') throw new Failure(401, SESSION_EXPIRED, 'Sessione scaduta. Accedi di nuovo.')
-  const captcha = await captchaToken()
-  return save(await send('POST', 'auth/v1/signup', { authorized: false, // anonymous
-    body: captcha ? { gotrue_meta_security: { captcha_token: captcha } } : {} }), r)
+  if (revision[target] === version) save(null, target, true)
+  return revoked
+}
+
+export async function deleteAccount(withShop, account) {
+  const target = role, version = revision[target]
+  if (!account || session(target)?.user.id !== account) throw changedSession()
+  const token = await accessToken(target)
+  const sameSession = () => role === target && revision[target] === version && session(target)?.user.id === account
+  if (!sameSession()) throw changedSession()
+  const headers = { Authorization: `Bearer ${token}` }
+  try {
+    await send('POST', 'rest/v1/rpc/delete_me', { body: { p_with_shop: withShop }, headers,
+      authorized: false, signal: AbortSignal.timeout(15000) })
+  } catch (e) {
+    if (e?.code !== 'PT428' || !sameSession()) throw e
+    await send('POST', 'functions/v1/apple-account', { body: { action: 'delete', p_with_shop: withShop }, headers,
+      authorized: false, signal: AbortSignal.timeout(55000) })
+  }
+  if (revision[target] === version) save(null, target, true)
+}
+
+// Share customer refreshes between tabs when the browser offers Web Locks.
+const renewing = {}
+async function accessToken(target = role) {
+  const current = session(target)
+  if (current && current.expires_at > Date.now() / 1000 + 60) return current.access_token
+  if (!renewing[target]) {
+    const version = revision[target]
+    const work = () => renew(target, version)
+    const locks = globalThis.navigator?.locks
+    const task = target === 'customer' && locks ? locks.request('barberbook-customer-session', work) : work()
+    renewing[target] = task.finally(() => { delete renewing[target] })
+  }
+  const result = await renewing[target]
+  if (session(target)?.refresh_token !== result.refresh_token) throw changedSession()
+  return result.access_token
+}
+
+async function renew(target, version) {
+  if (revision[target] !== version) throw changedSession()
+  const previous = session(target)
+  const unchanged = () => revision[target] === version && session(target)?.refresh_token === previous?.refresh_token
+  if (previous?.expires_at > Date.now() / 1000 + 60) return previous
+  let fresh
+  if (previous) {
+    try {
+      fresh = await send('POST', 'auth/v1/token', { query: [['grant_type', 'refresh_token']],
+        body: { refresh_token: previous.refresh_token }, authorized: false, signal: AbortSignal.timeout(15000) })
+    } catch (e) {
+      if (!unchanged()) throw changedSession()
+      if (!invalidRefreshCodes.has(e?.code)) throw e
+      save(null, target, true)
+      throw expiredSession()
+    }
+  } else {
+    if (target === 'owner') throw expiredSession()
+    const captcha = await captchaToken()
+    if (!unchanged()) throw changedSession()
+    fresh = await send('POST', 'auth/v1/signup', { authorized: false, signal: AbortSignal.timeout(15000),
+      body: captcha ? { gotrue_meta_security: { captcha_token: captcha } } : {} })
+  }
+  if (!unchanged()) throw changedSession()
+  return save(fresh, target)
 }
 
 /**
@@ -166,7 +233,7 @@ export const rpc = (fn, params) => send('POST', `rest/v1/rpc/${fn}`, { body: par
 /** The request belongs to the account that started it, even if a refresh replaced its session. */
 export async function createBooking(request, account) {
   const requestRole = role
-  const token = await accessToken()
+  const token = await accessToken(requestRole)
   if (requestRole !== role || session(requestRole)?.user.id !== account)
     throw new Failure(409, 'booking_account_changed', 'La sessione è cambiata. Usa l’account con cui hai iniziato la prenotazione.')
   const body = {
@@ -188,7 +255,12 @@ async function send(method, path, { query = [], body, headers = {}, authorized =
   // URLSearchParams encodes "+" as %2B, which PostgREST would otherwise read as a space (e.g. in "+01:00").
   query.forEach(([k, v]) => url.searchParams.append(k, v))
   const all = { apikey: KEY, 'Content-Type': 'application/json', ...headers }
-  if (authorized) all.Authorization = `Bearer ${await accessToken()}`
+  if (authorized) {
+    const target = role
+    const token = await accessToken(target)
+    if (target !== role || session(target)?.access_token !== token) throw changedSession()
+    all.Authorization = `Bearer ${token}`
+  }
   let response
   try {
     response = await fetch(url, { method, headers: all, signal, body: body === undefined ? undefined : JSON.stringify(body) })
