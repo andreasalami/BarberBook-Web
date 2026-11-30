@@ -289,7 +289,10 @@ do $$ begin
     raise exception 'FAIL: owner account booked as a customer in another shop';
   exception when check_violation then null;
   end;
-  perform public.register_device('{"endpoint":"https://push.example/b","keys":{"p256dh":"x","auth":"y"}}', 'web');
+  perform public.register_device(jsonb_build_object(
+    'endpoint', 'https://fcm.googleapis.com/fcm/send/test-rls',
+    'keys', jsonb_build_object('p256dh', repeat('A', 87), 'auth', repeat('A', 22))
+  )::text, 'web');
 end $$;
 reset role;
 do $$ begin
