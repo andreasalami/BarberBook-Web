@@ -23,6 +23,17 @@ const OWNER_SIGN_IN = pref('barberbook.ownerSignIn', false)
 const DEMO = pref('barberbook.demo', false)
 const THEME = pref('barberbook.theme')
 
+// Keep the exact request in this tab across a reload while the server outcome is unknown.
+const bookingRequestStorage = account => pref(`barberbook.bookingRequest.${account}`, false)
+function restoreBookingRequest(account) {
+  if (demo || !account) return null
+  try {
+    const request = JSON.parse(bookingRequestStorage(account).get())
+    return typeof request?.id === 'string' && Number.isFinite(Date.parse(request.starts_at)) ? request : null
+  } catch { return null }
+}
+
+
 /** '' follows the system; 'light' or 'dark' is the user's choice from the account menu. */
 const THEMES = [['', 'Auto'], ['light', 'Chiaro'], ['dark', 'Scuro']]
 const THEME_COLOR = { light: '#ffffff', dark: '#111214' }
@@ -186,14 +197,39 @@ const signInWithGoogle = () => demo
   ? showAlert('Demo', "Nella demo l'accesso con Google non è disponibile. Apri il sito senza ?demo per usarlo davvero.")
   : run(() => api.startGoogle())
 
-/** Owner: this browser stops receiving the shop's notifications, then forgets the session. */
-async function signOut() { if (!demo) await disablePush(true); api.signOut(); load() }
+async function signOut() {
+  if (!demo) {
+    const account = api.user()?.id
+    await disablePush(true)
+    if (!await api.signOut(account))
+      showAlert('Sessione', 'Hai effettuato l’uscita da questa scheda. La revoca sul server non è stata confermata.')
+  }
+  load()
+}
 
-/** Deletes the account of the current role. Customer: the account, its bookings and this browser's list of shops;
- *  never a shop or other people's bookings. Owner: also the shop (asked explicitly, see api.deleteAccount). */
-async function deleteAccount(isOwner) {
-  if (isOwner && !demo) await disablePush(true)
-  if (!demo && !(await run(() => api.deleteAccount(isOwner)))) return false
+async function deleteAccount(isOwner, withShop, account) {
+  if (!demo) {
+    if (account !== api.user()?.id) {
+      showAlert('Attenzione', 'La sessione è cambiata. Conferma di nuovo dall’account corretto.')
+      return false
+    }
+    try {
+      if (account) await api.deleteAccount(withShop, account)
+      else if (isOwner) throw new api.Failure(412, 'PT412', 'Accedi di nuovo e conferma l’eliminazione.')
+    } catch (e) {
+      if (isOwner && ['PT401', 'PT412', api.SESSION_EXPIRED].includes(e?.code)) {
+        setOwnerSignInRequired(true)
+        render()
+      }
+      handle(e)
+      return false
+    }
+    if (account) bookingRequestStorage(account).set(null)
+    if (isOwner) {
+      const subscription = await pushSubscription().catch(() => null)
+      await subscription?.unsubscribe().catch(() => {})
+    }
+  }
   if (!isOwner) { SHOP_CODE.set(null); NAME.set(null); SHOPS.set(null) }
   leaveShop()
   return true
@@ -270,24 +306,23 @@ async function busy(staffID, day, quiet = false) {
   return rows?.map(r => ({ start: new Date(r.starts_at), end: new Date(r.ends_at) })) ?? null
 }
 
-/** The database refuses overlapping bookings of the same staff member (exclusion constraint), so two customers
- *  tapping the same slot at the same moment cannot both win. */
-async function book(service, staffID, start, customerName, isOwner) {
-  if (!S.shop) return null
-  const booking = { id: crypto.randomUUID(), shop_id: S.shop.id, staff_id: staffID, service_name: service.name,
-    customer_name: customerName, starts_at: start, ends_at: new Date(start.getTime() + service.minutes * 60000) }
-  if (demo) {
-    if (D.bookings.some(b => b.staff_id === staffID && b.starts_at < booking.ends_at && b.ends_at > start)) {
-      showAlert('Attenzione', SLOT_TAKEN)
-      return null
-    }
-    D.bookings.push({ ...booking, customer_id: isOwner ? null : 'demo-me', staff: { name: staffName(staffID) }, shops: { name: S.shop.name } })
-    if (isOwner) D.ownerBookings.add(booking.id) // the owner's: no customer account, as on the server
-    return booking
-  }
-  const saved = await attempt(() => api.insert('bookings',
-    { ...booking, starts_at: booking.starts_at.toISOString(), ends_at: booking.ends_at.toISOString() }))
-  return saved && toBooking(saved)
+function makeBooking(f, service) {
+  return { id: crypto.randomUUID(), shop_id: f.shopID, staff_id: f.staffID, service_name: service.name,
+    customer_name: f.name.trim(), starts_at: f.slot.toISOString(),
+    ends_at: new Date(f.slot.getTime() + service.minutes * 60000).toISOString() }
+}
+
+async function book(request, account, isOwner) {
+  if (!demo) return toBooking(await api.createBooking(request, account))
+  const booking = toBooking(request)
+  const saved = D.bookings.find(b => b.id === booking.id)
+  if (saved) return saved
+  if (D.bookings.some(b => b.staff_id === booking.staff_id && b.starts_at < booking.ends_at && b.ends_at > booking.starts_at))
+    throw new api.Failure(409, '23P01', SLOT_TAKEN)
+  D.bookings.push({ ...booking, customer_id: isOwner ? null : 'demo-me',
+    staff: { name: staffName(booking.staff_id) }, shops: { name: D.shop.name } })
+  if (isOwner) D.ownerBookings.add(booking.id)
+  return booking
 }
 
 async function cancel(booking) {
@@ -352,6 +387,7 @@ function message(e) {
     case api.SESSION_EXPIRED: case 'offline': return e.message
     case '23505': return 'Esiste già. Aggiorna e riprova.'
     case '42501': return 'Operazione non permessa con questo account.'
+    case 'PT401': case 'PT412': case 'apple_sign_in_required': return e.message
     case 'validation_failed':
       if (e.message.includes('provider is not enabled')) return 'Accesso con Google non ancora attivo su Supabase (Authentication → Sign In / Providers → Google).'
       break
@@ -465,10 +501,8 @@ function view() {
     if (!S.shop) return setupView()
     return tabs('owner', [['agenda', 'Agenda', 'calendar', agendaView], ['settings', 'Negozio', 'store', settingsView]])
   }
-  if (S.role === 'customer') {
-    if (!S.shop) return shopPickerView()
-    return tabs('customer', [['book', 'Prenota', 'scissors', bookView], ['mine', 'Le mie', 'list', mineView]])
-  }
+  if (S.role === 'customer')
+    return tabs('customer', [['book', 'Prenota', 'scissors', S.shop ? bookView : shopPickerView], ['mine', 'Le mie', 'list', mineView]])
   return roleChoiceView()
 }
 
@@ -482,12 +516,12 @@ function tabs(role, items) {
 
 /** Loads what the visible tab shows (SwiftUI's .task on each tab). */
 function enterTab() {
-  if (S.phase !== 'ready' || !S.shop) return
+  if (S.phase !== 'ready') return
   const tab = S.tab[S.role]
   if (S.role === 'customer' && tab === 'mine') reloadMine()
-  if (S.role === 'customer' && tab === 'book') { S.form ??= newForm(false); loadSlots(S.form, render) }
+  if (S.role === 'customer' && tab === 'book' && S.shop) { S.form ??= newForm(false); loadSlots(S.form, render) }
   if (agendaVisible()) reloadAgenda()
-  if (S.role === 'owner' && S.signedIn && !S.ownerSignInRequired) // blocked list for the agenda's detail, push state for settings
+  if (S.role === 'owner' && S.signedIn && !S.ownerSignInRequired && S.shop) // blocked list for the agenda's detail, push state for settings
     Promise.all([loadBlocked(true), refreshPushState()]).then(render)
 }
 
@@ -590,20 +624,22 @@ function setupView() {
  *  Customers have no sign-in: they are anonymous. Owners have no "Cambia negozio": an account owns exactly one shop. */
 function accountItems() {
   const swap = { label: switchRoleLabel(), glyph: 'swap', run: switchRole }
-  if (S.role !== 'owner') return S.shop ? [{ label: 'Cambia negozio', glyph: 'store', run: leaveShop }, swap,
-    { label: 'Elimina i miei dati', glyph: 'trash', danger: true, run: () => removeAccount(false) }] : [swap]
+  if (S.role !== 'owner') return [
+    ...(S.shop ? [{ label: 'Cambia negozio', glyph: 'store', run: leaveShop }] : []), swap,
+    { label: 'Elimina i miei dati', glyph: 'trash', danger: true, run: () => removeAccount(false) }]
   if (!S.signedIn || S.ownerSignInRequired) return [swap] // owner sign-in
   return [swap, { label: "Esci dall'account", glyph: 'logout', run: signOut },
     { label: S.shop ? 'Elimina account e negozio' : 'Elimina account', glyph: 'trash', danger: true, run: () => removeAccount(true) }]
 }
 
 async function removeAccount(isOwner) {
-  const ownsShop = isOwner && S.shop // an owner still on "Nuovo negozio" has an account but no shop yet
+  const ownsShop = isOwner && !!S.shop
+  const account = api.user()?.id
   if (await confirmBox(ownsShop ? 'Eliminare account e negozio?' : isOwner ? "Eliminare l'account?" : 'Eliminare i tuoi dati?',
     ownsShop ? 'Vengono cancellati il negozio, operatori, servizi e tutte le prenotazioni dei clienti. Non si può annullare.'
       : isOwner ? 'Il tuo account viene cancellato. Non si può annullare.'
       : 'Vengono cancellate le tue prenotazioni e i negozi salvati in questo browser. I negozi e le prenotazioni degli altri non vengono toccati. Non si può annullare.',
-    ownsShop ? 'Elimina tutto' : 'Elimina') && await deleteAccount(isOwner)) setRole('')
+    ownsShop ? 'Elimina tutto' : 'Elimina') && await deleteAccount(isOwner, ownsShop, account)) setRole('')
 }
 
 /** Theme choice inside the menu: applies at once and keeps the menu open. */
@@ -638,14 +674,34 @@ function accountButton() {
 
 // MARK: Booking form (customers book for themselves, the owner for a walk-in or a phone call)
 
-const newForm = isOwner => ({ isOwner, serviceID: S.services[0]?.id, staffID: S.staff[0]?.id, day: startOfDay(new Date()),
-  slots: [], slot: null, name: isOwner ? '' : NAME.get() ?? '', saving: false, request: 0 })
+function newForm(isOwner) {
+  const account = api.user()?.id
+  return { isOwner, account, shopID: S.shop.id, serviceID: S.services[0]?.id, staffID: S.staff[0]?.id,
+    day: startOfDay(new Date()), slots: [], slot: null, slotsFor: null, loadingSlots: false,
+    name: isOwner ? '' : NAME.get() ?? '', saving: false, request: 0, pending: restoreBookingRequest(account) }
+}
+
+function availability(f) {
+  const service = S.services.find(s => s.id === f.serviceID)
+  if (f.shopID !== S.shop?.id || !service || !S.staff.some(s => s.id === f.staffID)) return null
+  const key = JSON.stringify([f.shopID, f.staffID, service.id, service.minutes, dayValue(f.day), S.shop.week])
+  return { service, key }
+}
 
 function bookView() { return page(header(S.shop.name, accountButton()), bookingForm(S.form ??= newForm(false), render)) }
 
 function bookingForm(f, rerender) {
+  if (f.pending) return section('Prenotazione da verificare', h('div', { class: 'card' },
+    h('p', {}, `${f.pending.service_name} · ${fullDate(new Date(f.pending.starts_at))}`),
+    h('button', { type: 'button', class: 'primary', disabled: f.saving, onclick: () => confirmBooking(f, rerender) },
+      f.saving ? 'Verifica in corso…' : 'Verifica e riprova')))
   if (!S.services.length || !S.staff.length) return section(null, h('div', { class: 'card' }, 'Il negozio non ha ancora pubblicato servizi e operatori. Riprova più tardi.'))
-  const change = patch => { Object.assign(f, patch); rerender(); loadSlots(f, rerender) }
+  const change = patch => {
+    if (f.pending || f.saving) return
+    Object.assign(f, patch, { slots: [], slot: null, slotsFor: null })
+    loadSlots(f, rerender)
+  }
+  const slots = availability(f)?.key === f.slotsFor ? f.slots : []
   const row = (label, control) => h('label', { class: 'row' }, h('span', {}, label), control)
   const book = h('button', { type: 'button', class: f.saving ? 'primary pressed' : 'primary', disabled: !f.name.trim() || f.saving, onclick: () => confirmBooking(f, rerender) },
     f.saving ? 'Prenotazione in corso…' : f.slot && ['Prenota ', h('span', { 'aria-hidden': 'true' }, '→')])
@@ -663,54 +719,97 @@ function bookingForm(f, rerender) {
       autocomplete: f.isOwner ? 'off' : 'name', maxlength: '60', value: f.name,
       oninput: e => { f.name = e.target.value; book.disabled = !f.name.trim() || f.saving } })),
       !f.isOwner && h('p', { class: 'footer' }, "Il nome lo vedete solo tu e il negozio. Il sito non manda promemoria: aggiungi la prenotazione al calendario.")),
-    section('Orari liberi', h('div', { class: 'card slots' }, f.slots.length
-      ? h('div', { class: 'slot-grid' }, f.slots.map(s => {
+    section('Orari liberi', h('div', { class: 'card slots' }, slots.length
+      ? h('div', { class: 'slot-grid' }, slots.map(s => {
           const selected = f.slot?.getTime() === s.getTime()
           return h('button', { type: 'button', class: selected ? 'slot selected' : 'slot', 'aria-pressed': String(selected),
             onclick: () => { f.slot = s; rerender() } }, time(s))
         }))
-      : h('p', { class: 'secondary' }, 'Nessun orario libero in questo giorno.'))),
-    f.slot && h('div', { class: 'bookbar' }, book))
+      : h('p', { class: 'secondary', 'aria-live': 'polite' },
+          f.loadingSlots ? 'Caricamento orari…' : 'Nessun orario libero in questo giorno.'))),
+    slots.includes(f.slot) && h('div', { class: 'bookbar' }, book))
 }
 
 /** `quiet`: background refresh (back to the page), no alert: a network not yet awake would raise a false one. */
 async function loadSlots(f, rerender, quiet = false) {
-  const service = S.services.find(s => s.id === f.serviceID), request = ++f.request
-  if (!service || !f.staffID || !S.shop) { f.slots = []; f.slot = null; rerender(); return }
+  const request = ++f.request
   const today = startOfDay(new Date())
-  if (f.day < today) f.day = today // page left open past midnight
+  if (f.day < today) f.day = today
+  const selection = availability(f)
+  f.loadingSlots = !!selection
+  if (!selection || selection.key !== f.slotsFor) {
+    Object.assign(f, { slots: [], slot: null, slotsFor: null })
+    rerender()
+  }
+  if (!selection) return
+
   const intervals = await busy(f.staffID, f.day, quiet)
-  if (request !== f.request) return // a newer choice replaced this one
-  f.slots = intervals ? freeStarts(f.day, S.shop.week, service.minutes, intervals, new Date()) : []
-  if (f.slot && !f.slots.some(s => s.getTime() === f.slot.getTime())) f.slot = null // a refresh keeps a time still free
+  if (request !== f.request || selection.key !== availability(f)?.key) return
+  f.loadingSlots = false
+  f.slots = intervals ? freeStarts(f.day, S.shop.week, selection.service.minutes, intervals, new Date()) : []
+  f.slotsFor = selection.key
+  if (f.slot) f.slot = f.slots.find(s => s.getTime() === f.slot.getTime()) ?? null
   rerender()
 }
 
 /** Hours, staff and services from the server, then the free times. Keeps the choices that still exist. */
 async function refreshForm(f, rerender, quiet = false) {
   await refreshShop(quiet)
+  if (f.shopID !== S.shop?.id) return
   if (!S.services.some(s => s.id === f.serviceID)) f.serviceID = S.services[0]?.id
   if (!S.staff.some(s => s.id === f.staffID)) f.staffID = S.staff[0]?.id
   await loadSlots(f, rerender, quiet)
 }
 
+function clearBookingRequest(f, request) {
+  if (!demo && restoreBookingRequest(f.account)?.id === request.id) bookingRequestStorage(f.account).set(null)
+  f.pending = null
+}
+
 async function confirmBooking(f, rerender) {
-  const service = S.services.find(s => s.id === f.serviceID)
-  if (!service || !f.staffID || !f.slot || f.saving) return
+  if (f.saving || f.shopID !== S.shop?.id) return
+  if (!demo && (!f.account || f.account !== api.user()?.id)) {
+    showAlert('Attenzione', 'La sessione è cambiata. Riapri la schermata per accedere con l’account corretto.')
+    return
+  }
+  if (!f.pending) {
+    const selection = availability(f)
+    if (!selection || selection.key !== f.slotsFor || !f.slots.includes(f.slot) ||
+      f.slot <= new Date() || !f.name.trim()) return
+    f.pending = makeBooking(f, selection.service)
+    if (!demo) bookingRequestStorage(f.account).set(JSON.stringify(f.pending))
+  }
+  const request = f.pending, ownerSheet = sheet
   f.saving = true
   rerender()
-  const customer = f.name.trim()
-  const booking = await book(service, f.staffID, f.slot, customer, f.isOwner)
+  let booking
+  try {
+    booking = await book(request, f.account, f.isOwner)
+  } catch (e) {
+    f.saving = false
+    if (e instanceof api.Failure && e.status >= 400 && e.status < 500 &&
+      ![401, 408, 425, 429].includes(e.status) && !['40001', '40P01', 'booking_account_changed', api.SESSION_EXPIRED].includes(e.code)) {
+      clearBookingRequest(f, request)
+      handle(e)
+      return refreshForm(f, rerender, true)
+    }
+    rerender()
+    if (e?.status === 401 || e?.code === 'booking_account_changed') handle(e)
+    return
+  }
   f.saving = false
-  if (!booking) return refreshForm(f, rerender, true) // refused (slot taken, hours changed…): the alert says why; show what is bookable now
-  if (!f.isOwner) NAME.set(customer)
+  clearBookingRequest(f, request)
+  if (f.shopID !== S.shop?.id || f.isOwner && ownerSheet !== sheet ||
+      !demo && f.account !== api.user()?.id) return
+  if (!f.isOwner) NAME.set(request.customer_name)
   loadSlots(f, rerender)
-  // Customers get no other reminder (no push, no email): without the calendar event the booking is easy to forget.
+  const member = S.staff.find(s => s.id === booking.staff_id)
+  const service = booking.service_name + (member ? ` con ${member.name}` : '')
   await showAlert('Prenotazione confermata', [
     !f.isOwner && h('strong', { class: 'alert-warning' }, 'Aggiungila al calendario: il sito non ti manda promemoria.'),
-    `${booking.service_name} con ${staffName(booking.staff_id)}, ${fullDate(booking.starts_at)}.`],
+    `${service}, ${fullDate(booking.starts_at)}.`],
     f.isOwner ? [{ label: 'OK' }] : [{ label: 'Aggiungi al calendario', action: () => addToCalendar(booking) }, { label: 'OK' }])
-  if (f.isOwner) closeSheet()
+  if (f.isOwner && ownerSheet === sheet) closeSheet()
 }
 
 // MARK: Booking cards
@@ -896,7 +995,10 @@ async function enablePush() {
 async function disablePush(quiet = false) {
   const subscription = await pushSubscription().catch(() => null)
   if (!subscription) return
-  const work = async () => { await api.rpc('unregister_device', { p_token: JSON.stringify(subscription) }); await subscription.unsubscribe() }
+  const work = async () => {
+    try { await api.rpc('unregister_device', { p_token: JSON.stringify(subscription) }) }
+    finally { await subscription.unsubscribe() }
+  }
   if (quiet) { try { await work() } catch {} } else await run(work)
   await refreshPushState()
   render()

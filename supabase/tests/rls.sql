@@ -238,7 +238,8 @@ end $$;
 reset role;
 
 -- Customer D deletes their account: their booking disappears with it.
-select set_config('request.jwt.claims', '{"sub":"d0000000-0000-4000-8000-00000000000d","role":"authenticated","is_anonymous":true}', true);
+insert into auth.sessions (id, user_id) values ('d7000000-0000-4000-8000-00000000000d', 'd0000000-0000-4000-8000-00000000000d');
+select set_config('request.jwt.claims', '{"sub":"d0000000-0000-4000-8000-00000000000d","session_id":"d7000000-0000-4000-8000-00000000000d","role":"authenticated","is_anonymous":true}', true);
 set local role authenticated;
 select public.delete_me();
 reset role;
@@ -289,7 +290,10 @@ do $$ begin
     raise exception 'FAIL: owner account booked as a customer in another shop';
   exception when check_violation then null;
   end;
-  perform public.register_device('{"endpoint":"https://push.example/b","keys":{"p256dh":"x","auth":"y"}}', 'web');
+  perform public.register_device(jsonb_build_object(
+    'endpoint', 'https://fcm.googleapis.com/fcm/send/test-rls',
+    'keys', jsonb_build_object('p256dh', repeat('A', 87), 'auth', repeat('A', 22))
+  )::text, 'web');
 end $$;
 reset role;
 do $$ begin
@@ -399,7 +403,8 @@ do $$ begin
 end $$;
 
 -- Owner B: delete_me() without p_with_shop keeps the shop; with it, account and shop go.
-select set_config('request.jwt.claims', '{"sub":"b0000000-0000-4000-8000-00000000000b","role":"authenticated","is_anonymous":false}', true);
+insert into auth.sessions (id, user_id) values ('b7000000-0000-4000-8000-00000000000b', 'b0000000-0000-4000-8000-00000000000b');
+select set_config('request.jwt.claims', '{"sub":"b0000000-0000-4000-8000-00000000000b","session_id":"b7000000-0000-4000-8000-00000000000b","role":"authenticated","is_anonymous":false}', true);
 set local role authenticated;
 do $$ begin
   begin

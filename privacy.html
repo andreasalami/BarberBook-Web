@@ -11,26 +11,23 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Privacy notice (GDPR art. 13). Facts match the README privacy table: change both together.
-       Linked from the account menu (app.js) and from the Google OAuth consent screen. -->
   <main class="page">
     <header class="bar"><h1>Privacy</h1><div class="actions"><a class="link" href="./">Torna a BarberBook</a></div></header>
     <section class="group"><div class="card prose">
-      <h3>Chi tratta i dati</h3>
-      <p>Il negozio presso cui prenoti usa il tuo nome per gestire l'appuntamento. Il servizio BarberBook (questo sito e il suo database) li conserva per conto del negozio. Per qualsiasi richiesta scrivi a <a href="mailto:salami.andrea@proton.me">salami.andrea@proton.me</a>.</p>
-      <h3>Quali dati</h3>
-      <p>Clienti: il nome che scrivi (anche un soprannome), servizio, operatore, giorno e ora. Un identificativo anonimo generato dal server ti fa vedere solo le tue prenotazioni. Nessun telefono, nessuna email.</p>
-      <p>Per limitare gli abusi il server tiene per un giorno l'ora di ogni prenotazione fatta (anche se poi disdetta), legata all'identificativo anonimo. Un negozio può bloccare un identificativo anonimo: il blocco resta finché il negozio non lo toglie o l'identificativo viene cancellato.</p>
-      <p>Titolari: accedono con Google; email, nome, foto e identificativo Google servono solo a riconoscerli e i clienti non li vedono. Se attivano le notifiche, il server conserva l'indirizzo di consegna del loro browser; i messaggi passano cifrati dal servizio push del produttore del browser (Apple, Google o Mozilla). I clienti non accedono con Google.</p>
-      <p>Nel browser restano le sessioni, il ruolo, la lista dei negozi aperti e l'ultimo nome usato.</p>
-      <h3>Perché</h3>
-      <p>Solo per fissare e gestire l'appuntamento che chiedi (art. 6.1.b GDPR). Nessuna pubblicità, nessuna profilazione, nessuna statistica di navigazione.</p>
-      <h3>Dove</h3>
-      <p>Database Supabase con server nell'Unione Europea (Francoforte). Le pagine sono servite da GitHub Pages, che vede l'indirizzo IP. Google solo per i titolari, che accedono con Google.</p>
-      <h3>Per quanto</h3>
-      <p>Le prenotazioni, con il nome, vengono cancellate in automatico 30 giorni dopo l'appuntamento; anche i messaggi interni sulle prenotazioni spariscono entro 30 giorni. Un identificativo anonimo senza prenotazioni viene cancellato dopo 30 giorni. L'account di un titolare resta finché non lo elimina; l'indirizzo per le notifiche finché non le disattiva.</p>
-      <h3>I tuoi diritti</h3>
-      <p>Puoi disdire in ogni momento. Dal menu account, "Elimina i miei dati" cancella subito te, le tue prenotazioni e la lista dei negozi in questo browser. Puoi chiedere accesso, rettifica o cancellazione scrivendo a <a href="mailto:salami.andrea@proton.me">salami.andrea@proton.me</a> e fare reclamo al Garante per la protezione dei dati personali (<a href="https://www.garanteprivacy.it">garanteprivacy.it</a>).</p>
+      <h2>Chi tratta i dati</h2>
+      <p>Il negozio presso cui prenoti usa i dati per gestire l’appuntamento. BarberBook gestisce il sito, l’app iPhone e il servizio di prenotazione. Per richieste sui dati scrivi a <a href="mailto:salami.andrea@proton.me">salami.andrea@proton.me</a>.</p>
+      <h2>Quali dati usiamo</h2>
+      <p>Per prenotare usiamo il nome che scrivi, anche un soprannome, il negozio, il servizio, l’operatore e l’orario. Un identificativo generato dal server collega le prenotazioni al tuo profilo cliente. Al cliente non chiediamo numero di telefono o email.</p>
+      <p>I titolari accedono con Google o, su iPhone, anche con Apple. Google trasmette identificativo, email e dati di profilo. Da Apple chiediamo l’identificativo e conserviamo una credenziale cifrata per revocare l’accesso quando il titolare cancella l’account. Se il titolare attiva le notifiche web, conserviamo la sottoscrizione del browser per consegnarle.</p>
+      <p>Sul dispositivo restano la sessione, le preferenze e i negozi salvati. Un tentativo in attesa di conferma può essere conservato nella scheda del sito o nel Portachiavi di iPhone per recuperarlo dopo un’interruzione. Sul web la sessione del titolare è limitata alla scheda, mentre quella del cliente resta nel browser per ritrovare gli appuntamenti.</p>
+      <h2>Perché e dove li usiamo</h2>
+      <p>Usiamo i dati per gestire prenotazioni e account, consegnare le notifiche richieste e limitare gli abusi. Supabase ospita il database nell’Unione Europea. GitHub Pages serve il sito e riceve i dati tecnici della visita. Apple o Google intervengono se scegli il rispettivo accesso. Le notifiche web passano cifrate tramite il servizio push del browser.</p>
+      <h2>Quanto li conserviamo</h2>
+      <p>Le prenotazioni vengono eliminate 30 giorni dopo l’appuntamento. Le informazioni usate per ritrovare un tentativo già inviato scadono 30 giorni dopo la data prevista. Il registro antiabuso è ripulito ogni notte per le registrazioni più vecchie di un giorno. La pulizia automatica rimuove gli account anonimi senza prenotazioni creati da più di 30 giorni. Il blocco di un cliente dura finché il negozio lo rimuove o l’identificativo viene cancellato.</p>
+      <p>I messaggi delle notifiche sono ripuliti dopo 30 giorni. Quando elimini il profilo cliente, cancelliamo anche i messaggi interni attribuiti a quel profilo. L’account del titolare e la credenziale Apple sono conservati fino alla cancellazione. Le sottoscrizioni push sono rimosse quando le disattivi, quando il servizio segnala che non sono più valide o quando cancelli l’account.</p>
+      <h2>Le tue scelte e i tuoi diritti</h2>
+      <p>Apri il menu Account per eliminare i tuoi dati, anche quando non hai un negozio selezionato. Se sei titolare, accedi di nuovo quando richiesto e conferma l’eliminazione. Se l’account del negozio è associato ad Apple e serve una nuova credenziale, accedi con Apple dall’app iPhone.</p>
+      <p>Se non riesci più ad accedere, oppure per chiedere accesso, rettifica o cancellazione dei dati, scrivi a <a href="mailto:salami.andrea@proton.me">salami.andrea@proton.me</a>. Puoi presentare un reclamo al <a href="https://www.garanteprivacy.it">Garante per la protezione dei dati personali</a>.</p>
     </div></section>
   </main>
 </body>
