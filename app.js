@@ -5,7 +5,7 @@
 import * as api from './api.js'
 import { VAPID_PUBLIC_KEY } from './config.js'
 import { addDays, cents, dayText, dayValue, defaultWeek, freeStarts, fullDate, hhmm, ics, longDay, parseDay, priceText as formatPrice,
-  rome, romeDate, sameDay, shortDate, startOfDay, STEP, time, isOutside } from './logic.js'
+  normalizeCode, rome, romeDate, sameDay, shopCode, shortDate, startOfDay, STEP, time, isOutside } from './logic.js'
 import { qrDataURL } from './qr.js'
 
 // MARK: Storage (UserDefaults on the iPhone)
@@ -158,9 +158,6 @@ function rememberShop(shop) {
   SHOPS.set(JSON.stringify(list.slice(-30)))
 }
 function forgetShop(code) { SHOPS.set(JSON.stringify(favorites().filter(x => x.code !== code))) }
-
-/** Codes are 6 letters/digits; anything else is ignored. */
-const normalizeCode = raw => { const code = raw.trim().toUpperCase(); return /^[A-Z0-9]{4,12}$/.test(code) ? code : null }
 
 function openShop(raw) {
   const code = normalizeCode(raw)
@@ -394,6 +391,7 @@ const ICON = {
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   theme: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18',
   shield: 'M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z',
+  qr: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z',
 }
 function icon(name) {
   const NS = 'http://www.w3.org/2000/svg'
@@ -526,12 +524,80 @@ function codeForm() {
   let code = ''
   const open = h('button', { type: 'submit', class: 'primary', disabled: true }, 'Apri il negozio')
   return h('form', { onsubmit: e => { e.preventDefault(); if (code.trim().length >= 4) { closeSheet(); openShop(code) } } },
-    section(null, h('div', { class: 'card' }, h('input', { class: 'code-input', placeholder: 'Codice del negozio',
+    section(null, h('div', { class: 'card code-row' }, h('input', { class: 'code-input', placeholder: 'Codice negozio',
       'aria-label': 'Codice del negozio', autocapitalize: 'characters', autocomplete: 'off', autocorrect: 'off', spellcheck: false,
-      maxlength: '12', oninput: e => { code = e.target.value; open.disabled = code.trim().length < 4 } })),
+      maxlength: '12', oninput: e => { code = e.target.value; open.disabled = code.trim().length < 4 } }),
+      cameraSupported() && h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Scansiona il QR del negozio',
+        title: 'Scansiona il QR del negozio', onclick: scanQR }, icon('qr'))),
     h('p', { class: 'footer' }, demo ? 'Demo: usa il codice BARBA2.'
+      : cameraSupported() ? 'Il codice te lo dà il negozio. Oppure tocca il simbolo del QR e inquadra quello del negozio.'
       : 'Il codice te lo dà il negozio. Puoi anche inquadrare il QR del negozio con la fotocamera del telefono.')),
     open)
+}
+
+// MARK: Customer: scan the shop's QR inside the page
+
+/** Needs HTTPS (or localhost): elsewhere the browser hides the camera, and the button with it. */
+const cameraSupported = () => !!navigator.mediaDevices?.getUserMedia
+
+/** Returns a function that reads the text of a QR in a video frame, or null. The browser's own reader where it has
+ *  one (Chrome on Android); else jsQR, copied in vendor/ and loaded only now (Safari has no BarcodeDetector). */
+async function qrReader() {
+  if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats().catch(() => [])).includes('qr_code')) {
+    const detector = new BarcodeDetector({ formats: ['qr_code'] })
+    return async video => (await detector.detect(video))[0]?.rawValue ?? null
+  }
+  if (!window.jsQR) await new Promise((resolve, reject) =>
+    document.head.append(h('script', { src: 'vendor/jsQR.js', onload: resolve, onerror: reject })))
+  const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true })
+  return video => {
+    const scale = Math.min(1, 640 / video.videoWidth) // smaller frames read faster on older phones
+    canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale)
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+    const frame = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    return window.jsQR(frame.data, frame.width, frame.height, { inversionAttempts: 'dontInvert' })?.data ?? null
+  }
+}
+
+/** One scanner at a time: a second tap while jsQR or the camera is starting would open a second camera stream. */
+let scanning = false
+async function scanQR() {
+  if (scanning) return
+  scanning = true
+  try { await scan() } finally { scanning = false }
+}
+
+/** The back camera in a sheet over the code form, until it reads a shop's QR (then opens the shop) or Annulla.
+ *  Frames stay in the page: nothing is recorded or sent. */
+async function scan() {
+  let read, stream
+  try { read = await qrReader() } catch { return showAlert('Attenzione', 'Impossibile avviare il lettore di QR. Ricarica la pagina e riprova.') }
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }) }
+  catch (e) {
+    return showAlert('Fotocamera', e?.name === 'NotAllowedError'
+      ? 'Il browser non ha il permesso di usare la fotocamera. Puoi darlo dalle impostazioni del browser, oppure scrivere il codice.'
+      : 'Impossibile aprire la fotocamera. Scrivi il codice del negozio.')
+  }
+  let open = true
+  const video = h('video', { class: 'scanner-video', playsinline: '', muted: true, 'aria-label': 'Inquadratura della fotocamera' })
+  const hint = h('p', { class: 'footer', 'aria-live': 'polite' }, 'Inquadra il QR del negozio.')
+  const dlg = h('dialog', { class: 'sheet' },
+    sheetPage('Scansiona il QR', textButton('Annulla', () => dlg.close()), video, hint))
+  dlg.addEventListener('close', () => { open = false; stream.getTracks().forEach(t => t.stop()); dlg.remove() })
+  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close() })
+  document.body.append(dlg)
+  dlg.showModal()
+  video.srcObject = stream
+  video.play().catch(() => {})
+  while (open) {
+    await new Promise(resolve => setTimeout(resolve, 200))
+    let text = null
+    try { if (open && video.videoWidth) text = await read(video) } catch {} // a frame that cannot be read: try the next
+    if (!open || text == null) continue
+    const code = shopCode(text)
+    if (code) { dlg.close(); closeSheet(); openShop(code); return }
+    hint.textContent = 'Questo QR non è di un negozio BarberBook. Inquadra quello del negozio.'
+  }
 }
 
 /** Google's "G", unchanged as its branding guidelines require. */

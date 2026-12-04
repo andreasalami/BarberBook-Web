@@ -275,3 +275,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); }
 /* "I tuoi negozi": one card per shop, name and code on the left, Togli on the right. */
 .shop-card { flex-direction: row; align-items: center; }
 .shop-card .row-link { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; border: 0; background: none; color: inherit; text-align: start; padding: 0; }
+
+/* Code field with the QR scanner button; the camera view in its sheet. */
+.code-row { display: flex; align-items: center; gap: 8px; padding-right: 4px; }
+.code-row input { flex: 1; min-width: 0; }
+.scanner-video { display: block; width: 100%; height: min(60vh, 480px); object-fit: cover; background: #000; border: var(--line) solid var(--ink); }
