@@ -2,7 +2,7 @@
 
 Copia web, **a costo zero**, dell'app iPhone [BarberBook](../BarberBook/README.md): stesse schermate, stesse regole, stesso backend. Si apre da qualsiasi browser (iPhone, Android, computer) e si può aggiungere alla schermata Home come un'app.
 
-- **Cliente**: inquadra il QR del negozio con la fotocamera del telefono (si apre direttamente la pagina del negozio, che entra nella lista "I tuoi negozi") oppure scrive il codice di 6 caratteri. Con più negozi sceglie dalla lista. Sceglie servizio, operatore e giorno, vede solo gli orari liberi, prenota, aggiunge l'appuntamento al calendario con un promemoria un'ora prima, può disdire. Nessun account e nessun accesso: un identificativo anonimo e il nome che scrive.
+- **Cliente**: inquadra il QR del negozio con la fotocamera del telefono (si apre direttamente la pagina del negozio, che entra nella lista "I tuoi negozi"), oppure lo inquadra dalla pagina stessa con il pulsante QR accanto al codice, oppure scrive il codice di 6 caratteri. Con più negozi sceglie dalla lista. Sceglie servizio, operatore e giorno, vede solo gli orari liberi, prenota, aggiunge l'appuntamento al calendario con un promemoria un'ora prima, può disdire. Nessun account e nessun accesso: un identificativo anonimo e il nome che scrive.
 - **Titolare**: accede con Google, crea il negozio e riceve codice e QR da condividere o stampare. Gestisce l'agenda dei prossimi 5 giorni (su schermo largo una colonna per giorno; su telefono la striscia dei 5 giorni e poi i giorni uno sotto l'altro), gli appuntamenti al banco o al telefono, orari di apertura, operatori e servizi. Riceve una notifica a ogni prenotazione e disdetta e, se lo sceglie, un riepilogo giornaliero (la mattina per la giornata o la sera per il giorno dopo, all'ora che vuole). Da un appuntamento può annullare tutte le prenotazioni di quel cliente o bloccarlo. Può eliminare account e negozio.
 - **Un account, un ruolo** (dal 20/11/2026): cliente e titolare sono due account diversi anche sullo stesso browser, ognuno con la sua sessione. Un account titolare non prenota come cliente; "Elimina i miei dati" cancella solo il cliente e le sue prenotazioni, mai un negozio.
 
@@ -14,7 +14,7 @@ Copia web, **a costo zero**, dell'app iPhone [BarberBook](../BarberBook/README.m
 | Database, accessi, regole | Supabase, piano Free (stesso progetto dell'app iPhone) | Gratis |
 | Accesso Google | Google Auth Platform (client OAuth già creato) | Gratis |
 | Dominio | `andreasalami.github.io/BarberBook-Web/` | Gratis |
-| Librerie | Nessuna: zero dipendenze, nessuna build | — |
+| Librerie | Una sola, copiata nel sito: jsQR per leggere i QR su Safari (vedi File). Nessuna build | Gratis (Apache-2.0) |
 
 Nessun Apple Developer Program (99 €/anno), nessun App Store, nessun piano Pro.
 
@@ -44,6 +44,7 @@ Funzioni e dati sono identici: stesse tabelle, stesse regole RLS e trigger lato 
 | `sw.js` | Service worker solo per le notifiche del titolare (nessuna cache) | — |
 | `logic.js` | Logica pura: orari liberi, prezzi, formati italiani, file calendario; giorni e orari sempre nell'ora di Roma | `Scheduling.swift`, `Service.cents` |
 | `qr.js` | Generatore di QR (nessuna libreria) | Core Image |
+| `vendor/jsQR.js`, `vendor/jsQR-LICENSE.txt` | Lettore di QR per i browser senza `BarcodeDetector` (Safari): [jsQR](https://github.com/cozmo/jsQR) 1.4.0 dal registro npm, file `dist/jsQR.js` non modificato, SHA-256 `bc40c8a1…5fee0859`, licenza Apache-2.0. Caricato solo quando si tocca il pulsante QR e il browser non ha un lettore proprio | — |
 | `config.js` | URL e chiave pubblica del progetto Supabase, chiave pubblica VAPID (notifiche), chiave del sito Turnstile (vuota = spento) | Costanti in `Supabase.swift` |
 | `style.css` | Aspetto (colori in variabili, tema chiaro e scuro), layout largo | — |
 | `fonts/oswald-500.woff2`, `fonts/OFL.txt` | Font dei titoli copiato nel sito (la CSP blocca i font esterni) e la sua licenza SIL OFL | — |
@@ -72,7 +73,7 @@ node checks/checks.mjs /tmp/barberbook-qr.txt
 xcrun swift checks/qr-decode.swift /tmp/barberbook-qr.txt
 ```
 
-Il primo verifica orari liberi (sempre nell'ora di Roma: prova anche con `TZ=America/New_York` davanti), prezzi, file calendario e la struttura dei QR; il secondo fa leggere i QR (versioni 1, 4 e 10) al lettore di sistema di macOS e confronta il testo. I test del database sono quelli dell'app: `zsh supabase/tests/run-local.sh`.
+Il primo verifica orari liberi (sempre nell'ora di Roma: prova anche con `TZ=America/New_York` davanti), prezzi, file calendario, la struttura dei QR, il codice estratto da un QR letto (`shopCode`) e che `vendor/jsQR.js` legga i QR generati dal sito; il secondo fa leggere i QR (versioni 1, 4 e 10) al lettore di sistema di macOS e confronta il testo. I test del database sono quelli dell'app: `zsh supabase/tests/run-local.sh`.
 
 ## Metterla online (GitHub Pages)
 
@@ -89,7 +90,7 @@ Per usare un progetto Supabase separato (anch'esso gratuito): crealo in UE, eseg
 
 - **Content Security Policy** (`index.html`): la pagina esegue solo i propri file, nessuno script inline, e parla solo con Supabase. Unica eccezione: `challenges.cloudflare.com`, caricato solo se il CAPTCHA Turnstile è acceso in `config.js`. Riduce il danno di un eventuale XSS, che è il rischio principale di tenere i token nel `localStorage`.
 - Tutto il testo arriva nella pagina come testo (`textContent`), mai come HTML: un nome cliente come `<script>` resta una scritta.
-- Nessuna libreria di terze parti, nessun CDN, nessun analytics: il browser contatta solo GitHub Pages (le pagine) e Supabase (i dati); Google solo per chi sceglie di accedere.
+- Una sola libreria di terze parti, jsQR, copiata nel repository a versione fissa (niente CDN, niente npm in produzione): non usa rete né DOM (controllato il 04/12/2026). Nessun analytics: il browser contatta solo GitHub Pages (le pagine) e Supabase (i dati); Google solo per chi sceglie di accedere.
 - Le regole che contano sono sul server e sono le stesse dell'app: isolamento tra negozi (RLS), niente doppie prenotazioni (vincolo di esclusione), servizio e orari validi, un ruolo per account, e per ogni cliente in un negozio al massimo 4 prenotazioni future, 2 al giorno, 6 nuove all'ora (disdette comprese), nessuna se bloccato dal negozio.
 
 ## Privacy
@@ -106,6 +107,8 @@ Stessi dati e stesse regole dell'app iPhone (tabella completa nel [README dell'a
 
 GitHub Pages diventa un fornitore in più: serve solo i file statici, non riceve dati delle prenotazioni.
 
+**Fotocamera** (pulsante QR, dal 04/12/2026): il browser chiede il permesso; le immagini restano nella pagina, servono solo a trovare il codice e non vengono salvate né inviate. La fotocamera si spegne appena il QR è letto o si tocca Annulla. Dal QR si prende solo il codice del negozio: un link contenuto nel QR non viene mai aperto.
+
 L'informativa per clienti e titolari è la pagina [`privacy.html`](privacy.html), aperta dal menu account → **Privacy** e collegata alla schermata di consenso di Google. Se cambiano i dati raccolti, aggiornare insieme questa tabella e quella pagina.
 
 ## Limiti noti
@@ -120,6 +123,7 @@ Oltre a quelli dell'app iPhone (un negozio per titolare, una fascia oraria al gi
 - **Cliente**: le prenotazioni sono legate a questo browser. Cambiando browser o cancellando i dati del sito non le vede più (restano valide in negozio).
 - Il client OAuth Google è in produzione dal 19/11/2026 (home page e `privacy.html` nel Branding, nessun logo, quindi nessuna verifica Google). Il pulsante segue le linee guida di Google (logo "G" originale, temi chiaro e scuro); il carattere Roboto c'è solo dove il dispositivo lo ha già (Android), altrove si usa quello di sistema per non scaricare font da Google.
 - Agenda aggiornata ogni 2 minuti mentre è aperta, e quando si torna sulla pagina.
+- **Pulsante QR**: serve HTTPS (o `localhost`); senza, il browser nasconde la fotocamera e il pulsante non compare. Su Safari la lettura usa jsQR, più lenta del lettore nativo di Chrome su Android ma sufficiente con un QR stampato. Non verificato su iPhone e Android veri (vedi Verifica del 04/12/2026).
 
 ## Da attivare (passi di Andrea)
 
@@ -140,6 +144,17 @@ Oltre a quelli dell'app iPhone (un negozio per titolare, una fascia oraria al gi
 - Demo nel browser integrato, 375 px e 1100 px: prenotazione con pulsante "Prenota →" (rosso, su una riga; pieno e grigio quando manca il nome), conferma, "Le mie", menu da icona in ogni schermata (codice negozio, accesso titolare, agenda, negozio), chiusura con Esc e con un tocco fuori, apertura da tastiera, Passa a Negoziante/Cliente, appuntamento al banco. Tema: Auto segue il sistema, Chiaro e Scuro restano dopo il ricaricamento anche con il sistema nell'altro tema, il colore della barra del browser segue. Nessun errore in console, nessuno scorrimento orizzontale, font Oswald caricato.
 - Contrasto WCAG calcolato: bianco su rosso `#d93a3a` 4,55:1; bianco su blu notte 11,1:1; bianco su blu scuro `#2f6bd9` 4,97:1; testi secondari 7,5:1 (chiaro) e 6,9:1 (scuro). Tutti sopra la soglia AA (4,5:1).
 - **Non verificato**: Safari su iPhone vero e browser più vecchi del 2024 (il menu usa `popover`, vedi sotto), stampa del QR con il nuovo stile.
+
+## Verifica del pulsante QR (04/12/2026)
+
+- `node checks/checks.mjs` e con `TZ=America/New_York`: passano (estrazione del codice da link del sito, link dell'app e codice da solo; rifiuto di link estranei, `javascript:`, `mailto:`, `barberbook://auth`; jsQR legge i QR del sito).
+- Browser integrato, demo, 375 px, tema scuro. Al posto della fotocamera, una tela con un QR generato da `qr.js`:
+  - percorso Safari (senza `BarcodeDetector`): `vendor/jsQR.js` caricato solo al tocco e ammesso dalla CSP, QR del sito letto, si apre "Barberia Demo";
+  - percorso Chrome (`BarcodeDetector`): un QR di un altro sito lascia il lettore aperto con l'avviso; il QR `barberbook://shop/BARBA2` apre il negozio e lo salva nella lista;
+  - dal foglio "Nuovo negozio": Annulla chiude il lettore, il foglio resta aperto, la fotocamera viene spenta (traccia `ended`);
+  - fotocamera negata: avviso con le istruzioni, nessun errore in console;
+  - tre tocchi rapidi sul pulsante: una sola fotocamera e un solo lettore.
+- **Non verificato**: fotocamera vera su iPhone (Safari e icona sulla schermata Home) e su Android. Da provare: aprire il sito pubblicato, toccare il QR, consentire la fotocamera, inquadrare il QR stampato dal titolare; poi negare il permesso e controllare l'avviso.
 
 ## Concetti nuovi
 
@@ -172,3 +187,11 @@ Oltre a quelli dell'app iPhone (un negozio per titolare, una fascia oraria al gi
 **Tema chiaro/scuro con scelta manuale**: i colori sono variabili CSS (`--bg`, `--ink`, `--cta`…). `@media (prefers-color-scheme: dark)` applica quelli scuri quando il sistema è scuro, salvo che `<html>` abbia `data-theme="light"`; con `data-theme="dark"` si applicano sempre. La scelta resta nel `localStorage` (`barberbook.theme`). Esercizio: scegli "Scuro" dal menu, poi nella console scrivi `localStorage.getItem('barberbook.theme')` e ricarica la pagina.
 
 **Font copiato nel sito (`@font-face`)**: il file `.woff2` sta in `fonts/` e `style.css` lo dichiara con `@font-face`. Così nessuna richiesta parte verso Google Fonts (privacy e CSP intatte). Il file viene dal pacchetto `@fontsource/oswald@5.2.8` (solo caratteri latini, peso 500, 12,7 KB). Se il font non si carica, i titoli usano Avenir Next Condensed, Arial Narrow o il sans-serif di sistema.
+
+**Fotocamera nella pagina (`getUserMedia`) e lettura dei QR (`BarcodeDetector`, jsQR)**:
+- **Modello mentale**: `navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })` chiede il permesso e restituisce un flusso video della fotocamera posteriore. Il flusso va in un `<video>`; ogni 200 ms un fotogramma passa al lettore. Chrome su Android ha un lettore nel browser (`BarcodeDetector`); Safari no, quindi il fotogramma viene copiato su un `<canvas>` e jsQR ne cerca il QR nei pixel. Alla fine `track.stop()` spegne la fotocamera (si spegne anche la spia verde).
+- **Perché qui**: dalla pagina non si può aprire l'app Fotocamera di iPhone; l'unico modo per "aprire la fotocamera" dal sito è mostrarla nella pagina.
+- **Alternative**: solo `BarcodeDetector` (niente su Safari iPhone), una libreria WebAssembly come ZXing (più veloce, più pesante e più difficile da controllare), `<input type="file" capture>` (scatta una foto, poi serve comunque un lettore).
+- **jsQR**: JavaScript puro, nessuna dipendenza, licenza Apache-2.0; 1.4.0 è l'ultima versione (progetto fermo dal 2021, ma il formato QR non cambia). File di 257 KB, scaricato solo da chi tocca il pulsante su Safari. Aggiornarlo: `npm pack jsqr@<versione> --ignore-scripts` in una cartella temporanea, controllare il file, copiare `dist/jsQR.js`, aggiornare SHA-256 qui sopra e rilanciare i controlli. Toglierlo: cancellare `vendor/` e il ramo jsQR di `qrReader()` in `app.js`.
+- **Errori comuni**: pagina in `http://` (nessuna fotocamera); `<video>` senza `playsinline` su iPhone (si apre a schermo intero); dimenticare `track.stop()` (la fotocamera resta accesa).
+- **Esercizio**: sul sito pubblicato, apri il lettore QR, poi in Safari tocca "aA" → Impostazioni sito → Fotocamera → Nega; ricarica, tocca di nuovo il pulsante e leggi l'avviso.
