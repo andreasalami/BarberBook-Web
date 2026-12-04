@@ -94,3 +94,16 @@ export function ics({ id, title, detail, start, end }) {
     'BEGIN:VALARM', 'TRIGGER:-PT1H', 'ACTION:DISPLAY', "DESCRIPTION:Appuntamento tra un'ora", 'END:VALARM',
     'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n')
 }
+
+/** Shop codes are 4-12 letters/digits (6 as created); anything else is null. */
+export const normalizeCode = raw => { const code = String(raw ?? '').trim().toUpperCase(); return /^[A-Z0-9]{4,12}$/.test(code) ? code : null }
+
+/** The shop code in a scanned QR: this site's link (…?shop=CODE), the iPhone app's barberbook://shop/CODE or the bare
+ *  code. Only the code is kept: a scanned link is never opened. null when the QR holds no shop code. */
+export function shopCode(text) {
+  const raw = String(text ?? '').trim()
+  let url
+  try { url = new URL(raw) } catch { return normalizeCode(raw) }
+  if (url.protocol === 'barberbook:') return url.hostname === 'shop' ? normalizeCode(url.pathname.slice(1)) : null
+  return /^https?:$/.test(url.protocol) ? normalizeCode(url.searchParams.get('shop')) : null
+}

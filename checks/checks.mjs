@@ -1,10 +1,11 @@
-// Self-check for the slot logic, price input and QR encoder. From the project root:
+// Self-check for the slot logic, price input, QR encoder and QR reading (vendor/jsQR.js, shop code extraction). From the project root:
 //   node checks/checks.mjs
 // Times are Rome's whatever the machine's time zone: also try TZ=America/New_York node checks/checks.mjs
 // With an argument, also writes QR matrices for checks/qr-decode.swift (see README → Controlli).
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
-import { freeStarts, cents, defaultWeek, hhmm, ics, isOutside, rome, romeDate, startOfDay, addDays, dayValue, parseDay, time } from '../logic.js'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import { freeStarts, cents, defaultWeek, hhmm, ics, isOutside, rome, romeDate, shopCode, startOfDay, addDays, dayValue, parseDay, time } from '../logic.js'
 import { qr } from '../qr.js'
 
 const at = (day, h, m = 0) => romeDate(2026, 10, day, h, m)
@@ -65,7 +66,29 @@ for (const m of matrices) {
 assert(matrices[2].length >= 45) // version 7+: exercises the version information blocks
 assert.throws(() => qr('x'.repeat(300)))
 
+// Shop code from what a scanned QR holds: the site's link, the iPhone app's link, the bare code. Nothing else.
+assert.equal(shopCode('https://andreasalami.github.io/BarberBook-Web/?shop=barba2&demo'), 'BARBA2')
+assert.equal(shopCode('barberbook://shop/PROVA2'), 'PROVA2')
+assert.equal(shopCode('  rflbvt \n'), 'RFLBVT')
+for (const bad of ['https://example.com/', 'https://example.com/?shop=../x', 'barberbook://auth?code=PROVA2',
+  'javascript:alert(1)', 'mailto:PROVA2@example.com', 'AB', '', null])
+  assert.equal(shopCode(bad), null, String(bad))
+
+// The vendored jsQR reads the QR this site prints (black on white, 4 px per module, quiet zone of 4 modules).
+const sandbox = {}
+runInNewContext(readFileSync(new URL('../vendor/jsQR.js', import.meta.url), 'utf8'), sandbox)
+for (const [i, text] of samples.slice(0, 2).entries()) {
+  const m = matrices[i], px = 4, side = (m.length + 8) * px, rgba = new Uint8ClampedArray(side * side * 4).fill(255)
+  for (let y = 0; y < m.length; y++) for (let x = 0; x < m.length; x++) if (m[y][x])
+    for (let dy = 0; dy < px; dy++) for (let dx = 0; dx < px; dx++) {
+      const o = (((y + 4) * px + dy) * side + (x + 4) * px + dx) * 4
+      rgba[o] = rgba[o + 1] = rgba[o + 2] = 0
+    }
+  assert.equal(sandbox.jsQR(rgba, side, side, { inversionAttempts: 'dontInvert' })?.data, text)
+}
+assert.equal(shopCode(samples[1]), 'BARBA2')
+
 if (process.argv[2]) {
   writeFileSync(process.argv[2], samples.map((s, i) => s + '\n' + matrices[i].map(r => r.map(Number).join('')).join('\n')).join('\n\n'))
 }
-console.log('Scheduling, price, calendar and QR checks passed')
+console.log('Scheduling, price, calendar, QR and scanner checks passed')
